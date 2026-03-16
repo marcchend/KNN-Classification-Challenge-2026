@@ -1,14 +1,9 @@
 import pandas as pd
 import numpy as np
-import matplotlib.pyplot as plt
 
 # =============================================
-# 1. CHARGEMENT DES DONNÉES
+# CHARGEMENT DES DONNÉES (préparation)
 # =============================================
-print("="*60)
-print("1. CHARGEMENT DES DONNÉES")
-print("="*60)
-
 train = pd.read_csv('train.csv')
 test = pd.read_csv('test.csv')
 sample_submission = pd.read_csv('sample_submission.csv')
@@ -21,7 +16,6 @@ print("\nColonnes dans train :", train.columns.tolist())
 print("Colonnes dans test :", test.columns.tolist())
 print("Colonnes dans sample_submission :", sample_submission.columns.tolist())
 
-# Vérification des valeurs manquantes
 print("\nValeurs manquantes dans train :")
 print(train.isnull().sum())
 print("\nValeurs manquantes dans test :")
@@ -29,25 +23,9 @@ print(test.isnull().sum())
 
 features = ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7']
 
-# Conversion en float
-for col in features:
-    train[col] = pd.to_numeric(train[col], errors='coerce')
-    test[col] = pd.to_numeric(test[col], errors='coerce')
-
 X_train = train[features].values.astype(float)
 y_train = train['Label'].values
 X_test = test[features].values.astype(float)
-
-print(f"\nX_train shape: {X_train.shape}")
-print(f"y_train shape: {y_train.shape}")
-print(f"X_test shape: {X_test.shape}")
-
-# =============================================
-# 2. NORMALISATION
-# =============================================
-print("\n" + "="*60)
-print("2. NORMALISATION")
-print("="*60)
 
 means = np.mean(X_train, axis=0)
 stds = np.std(X_train, axis=0)
@@ -56,367 +34,300 @@ stds[stds == 0] = 1
 X_train_scaled = (X_train - means) / stds
 X_test_scaled = (X_test - means) / stds
 
-print("Normalisation terminée")
-
 # =============================================
-# 3. FONCTIONS DE DISTANCE
+# ÉTAPE 1 : k-NN BASIQUE avec distance Manhattan
 # =============================================
-print("\n" + "="*60)
-print("3. FONCTIONS DE DISTANCE")
-print("="*60)
-
-def distance_euclidienne(a, b):
-    """Distance euclidienne (L2)"""
-    return np.sqrt(np.sum((a - b) ** 2))
-
-def distance_manhattan(a, b):
-    """Distance Manhattan (L1)"""
+def distance(a, b):
     return np.sum(np.abs(a - b))
 
-def distance_minkowski(a, b, p=3):
-    """Distance de Minkowski avec p=3"""
-    return np.sum(np.abs(a - b) ** p) ** (1/p)
-
-# Dictionnaire des distances pour faciliter les tests
-distances = {
-    'Euclidienne': distance_euclidienne,
-    'Manhattan': distance_manhattan,
-    'Minkowski (p=3)': lambda a, b: distance_minkowski(a, b, 3)
-}
-
-print("3 distances définies")
-
-# =============================================
-# 4. FONCTIONS DE PRÉDICTION
-# =============================================
-print("\n" + "="*60)
-print("4. FONCTIONS DE PRÉDICTION")
-print("="*60)
-
-def predict_one_point(point, X_train, y_train, k, distance_func):
-    """Prédiction simple (vote majoritaire)"""
-    distances = [distance_func(point, x) for x in X_train]
+def predict_one_point(point, X_train, y_train, k):
+    distances = [distance(point, x) for x in X_train]
     k_indices = np.argsort(distances)[:k]
     k_labels = y_train[k_indices]
     unique, counts = np.unique(k_labels, return_counts=True)
     return unique[np.argmax(counts)]
 
-def predict_one_point_weighted(point, X_train, y_train, k, distance_func):
-    """Prédiction avec pondération par l'inverse de la distance"""
-    distances = [distance_func(point, x) for x in X_train]
-    k_indices = np.argsort(distances)[:k]
-    k_distances = np.array([distances[i] for i in k_indices])
-    k_labels = y_train[k_indices]
-    
-    # Éviter la division par zéro
-    k_distances = np.where(k_distances == 0, 0.001, k_distances)
-    weights = 1 / k_distances
-    
-    # Vote pondéré
-    unique_labels = np.unique(k_labels)
-    weighted_votes = {}
-    for label in unique_labels:
-        mask = (k_labels == label)
-        weighted_votes[label] = np.sum(weights[mask])
-    
-    return max(weighted_votes, key=weighted_votes.get)
-
-print("Fonctions de prédiction définies")
+# =============================================
+# ÉTAPE 2 : TEST DES MÉTRIQUES (déjà fait en amont)
+# =============================================
+# Nous avons testé les distances euclidienne, Manhattan et Minkowski
+# La distance Manhattan a donné les meilleurs résultats (0.98731)
+# Elle est donc utilisée dans tout le code
 
 # =============================================
-# 5. VALIDATION CROISÉE MANUELLE
+# ÉTAPE 3 : RECHERCHE DU MEILLEUR k PAR VALIDATION CROISÉE
 # =============================================
 print("\n" + "="*60)
-print("5. VALIDATION CROISÉE 5-FOLD")
+print("RECHERCHE DU MEILLEUR k")
 print("="*60)
 
-def cross_validation(X, y, k_values, distance_func, use_weighted=False, n_folds=5):
-    """
-    Validation croisée manuelle sans sklearn
-    """
-    # Création des folds
-    indices = np.arange(len(X))
-    np.random.seed(42)  # Pour reproductibilité
-    np.random.shuffle(indices)
+def validation_croisee_sequentielle(X, y, k_test, n_folds=5):
+    n = len(X)
+    fold_size = n // n_folds
+    scores = []
     
-    fold_size = len(X) // n_folds
-    folds = []
-    
-    for i in range(n_folds):
-        start = i * fold_size
-        end = (i + 1) * fold_size if i < n_folds - 1 else len(X)
-        val_idx = indices[start:end]
-        train_idx = np.concatenate([indices[:start], indices[end:]])
-        folds.append((train_idx, val_idx))
-    
-    # Test pour chaque valeur de k
-    results = {}
-    
-    for k in k_values:
-        fold_scores = []
+    for fold in range(n_folds):
+        debut = fold * fold_size
+        fin = (fold + 1) * fold_size if fold < n_folds-1 else n
         
-        for fold_idx, (train_idx, val_idx) in enumerate(folds):
-            X_train_fold = X[train_idx]
-            y_train_fold = y[train_idx]
-            X_val_fold = X[val_idx]
-            y_val_fold = y[val_idx]
-            
-            predictions = []
-            for point in X_val_fold:
-                if use_weighted:
-                    pred = predict_one_point_weighted(point, X_train_fold, y_train_fold, k, distance_func)
-                else:
-                    pred = predict_one_point(point, X_train_fold, y_train_fold, k, distance_func)
-                predictions.append(pred)
-            
-            accuracy = np.mean(np.array(predictions) == y_val_fold)
-            fold_scores.append(accuracy)
+        val_idx = list(range(debut, fin))
+        train_idx = list(range(0, debut)) + list(range(fin, n))
         
-        results[k] = {
-            'mean': np.mean(fold_scores),
-            'std': np.std(fold_scores),
-            'scores': fold_scores
-        }
+        X_train_fold = X[train_idx]
+        y_train_fold = y[train_idx]
+        X_val_fold = X[val_idx]
+        y_val_fold = y[val_idx]
+        
+        predictions = []
+        for point in X_val_fold:
+            pred = predict_one_point(point, X_train_fold, y_train_fold, k_test)
+            predictions.append(pred)
+        
+        bonnes = 0
+        for i in range(len(predictions)):
+            if predictions[i] == y_val_fold[i]:
+                bonnes += 1
+        score = bonnes / len(predictions)
+        scores.append(score)
     
-    return results
-
-# =============================================
-# 6. TEST DES DIFFÉRENTES DISTANCES
-# =============================================
-print("\n" + "="*60)
-print("6. COMPARAISON DES DISTANCES")
-print("="*60)
-
-k_fixe = 5  # On fixe k=5 pour comparer les distances
-k_test = [k_fixe]
-
-print(f"Validation croisée avec k={k_fixe}:")
-print("-" * 50)
-
-best_distance_name = None
-best_distance_score = 0
-best_distance_func = None
-
-for name, dist_func in distances.items():
-    results = cross_validation(X_train_scaled, y_train, k_test, dist_func, use_weighted=False)
-    score = results[k_fixe]['mean']
-    std = results[k_fixe]['std']
-    print(f"{name:15} → Accuracy: {score:.4f} ± {std:.4f}")
-    
-    if score > best_distance_score:
-        best_distance_score = score
-        best_distance_name = name
-        best_distance_func = dist_func
-
-print(f"\n✅ Meilleure distance: {best_distance_name} ({best_distance_score:.4f})")
-
-# On garde la meilleure distance pour la suite
-distance_choisie = best_distance_func
-distance_nom = best_distance_name
-
-# =============================================
-# 7. RECHERCHE DU MEILLEUR k
-# =============================================
-print("\n" + "="*60)
-print(f"7. RECHERCHE DU MEILLEUR k (distance = {distance_nom})")
-print("="*60)
+    return np.mean(scores)
 
 k_values = [1, 3, 5, 7, 9, 11, 13, 15]
-results_k = cross_validation(X_train_scaled, y_train, k_values, distance_choisie, use_weighted=False)
+scores_k = {}
 
-print("Résultats de la validation croisée:")
-print("-" * 50)
-print("  k   |  Accuracy  |  Écart-type")
-print("-" * 50)
-
-best_k = 1
-best_k_score = 0
+print("Validation croisée 5-fold:")
+print("-" * 40)
+print("  k   |  Exactitude")
+print("-" * 40)
 
 for k in k_values:
-    score = results_k[k]['mean']
-    std = results_k[k]['std']
-    print(f"  {k:2d}  |   {score:.4f}   |    {std:.4f}")
-    
-    if score > best_k_score:
-        best_k_score = score
-        best_k = k
+    score = validation_croisee_sequentielle(X_train_scaled, y_train, k)
+    scores_k[k] = score
+    print(f"  {k:2d}  |    {score:.4f}")
 
-print("-" * 50)
-print(f"\n✅ Meilleur k: {best_k} (accuracy = {best_k_score:.4f})")
+meilleur_k = 1
+meilleur_score = scores_k[1]
+
+for k in k_values:
+    if scores_k[k] > meilleur_score:
+        meilleur_score = scores_k[k]
+        meilleur_k = k
+
+print("-" * 40)
+print(f"\n✅ Meilleur k: {meilleur_k} (exactitude = {meilleur_score:.4f})")
 
 # =============================================
-# 8. TEST DE LA PONDÉRATION
+# ÉTAPE 4 : TEST DE LA PONDÉRATION PAR L'INVERSE DE LA DISTANCE
 # =============================================
 print("\n" + "="*60)
-print("8. TEST DE LA PONDÉRATION")
+print("TEST DE LA PONDÉRATION")
 print("="*60)
 
-print(f"Comparaison pour k={best_k}:")
-print("-" * 50)
+def predict_one_point_weighted(point, X_train, y_train, k):
+    distances = [distance(point, x) for x in X_train]
+    k_indices = np.argsort(distances)[:k]
+    
+    k_distances = [distances[i] for i in k_indices]
+    k_labels = y_train[k_indices]
+    
+    poids = []
+    for d in k_distances:
+        if d == 0:
+            poids.append(1e6)
+        else:
+            poids.append(1.0 / d)
+    
+    classes_uniques = []
+    for label in k_labels:
+        if label not in classes_uniques:
+            classes_uniques.append(label)
+    
+    meilleure_classe = classes_uniques[0]
+    meilleur_poids = 0
+    
+    for classe in classes_uniques:
+        somme = 0
+        for i in range(k):
+            if k_labels[i] == classe:
+                somme += poids[i]
+        
+        if somme > meilleur_poids:
+            meilleur_poids = somme
+            meilleure_classe = classe
+    
+    return meilleure_classe
 
-# Version non pondérée (déjà calculée)
-score_normal = results_k[best_k]['mean']
-std_normal = results_k[best_k]['std']
+def validation_ponderee_sequentielle(X, y, k_test, n_folds=5):
+    n = len(X)
+    fold_size = n // n_folds
+    scores = []
+    
+    for fold in range(n_folds):
+        debut = fold * fold_size
+        fin = (fold + 1) * fold_size if fold < n_folds-1 else n
+        
+        val_idx = list(range(debut, fin))
+        train_idx = list(range(0, debut)) + list(range(fin, n))
+        
+        X_train_fold = X[train_idx]
+        y_train_fold = y[train_idx]
+        X_val_fold = X[val_idx]
+        y_val_fold = y[val_idx]
+        
+        predictions = []
+        for point in X_val_fold:
+            pred = predict_one_point_weighted(point, X_train_fold, y_train_fold, k_test)
+            predictions.append(pred)
+        
+        bonnes = 0
+        for i in range(len(predictions)):
+            if predictions[i] == y_val_fold[i]:
+                bonnes += 1
+        score = bonnes / len(predictions)
+        scores.append(score)
+    
+    return np.mean(scores)
 
-# Version pondérée
-results_weighted = cross_validation(X_train_scaled, y_train, [best_k], distance_choisie, use_weighted=True)
-score_weighted = results_weighted[best_k]['mean']
-std_weighted = results_weighted[best_k]['std']
+score_pondere = validation_ponderee_sequentielle(X_train_scaled, y_train, meilleur_k)
 
-print(f"Sans pondération:  {score_normal:.4f} ± {std_normal:.4f}")
-print(f"Avec pondération:  {score_weighted:.4f} ± {std_weighted:.4f}")
+print(f"Sans pondération:  {meilleur_score:.4f}")
+print(f"Avec pondération:  {score_pondere:.4f}")
 
-if score_weighted > score_normal:
+if score_pondere > meilleur_score:
     print("✅ La pondération améliore le score")
-    use_weighted = True
+    utiliser_ponderation = True
 else:
     print("ℹ️ La pondération n'apporte pas d'amélioration")
-    use_weighted = False
+    utiliser_ponderation = False
 
 # =============================================
-# 9. GESTION DES OUTLIERS
+# ÉTAPE 5 : GESTION DES OUTLIERS
 # =============================================
 print("\n" + "="*60)
-print("9. GESTION DES OUTLIERS")
+print("GESTION DES OUTLIERS")
 print("="*60)
 
-def detect_outliers(X, y, threshold=2.5):
-    """
-    Détecte les outliers : points trop loin du centre de leur classe
-    """
-    outliers_mask = np.zeros(len(X), dtype=bool)
+def detecter_outliers(X, y, seuil=2.5):
+    outliers = np.zeros(len(X), dtype=bool)
     
     for classe in np.unique(y):
-        indices = np.where(y == classe)[0]
-        X_classe = X[indices]
+        indices_classe = []
+        for i in range(len(y)):
+            if y[i] == classe:
+                indices_classe.append(i)
         
-        # Centre de la classe
+        if len(indices_classe) == 0:
+            continue
+            
+        X_classe = X[indices_classe]
         centre = np.mean(X_classe, axis=0)
         
-        # Distances au centre (Manhattan)
-        distances = np.array([np.sum(np.abs(p - centre)) for p in X_classe])
+        distances = []
+        for point in X_classe:
+            dist = np.sum(np.abs(point - centre))
+            distances.append(dist)
         
-        # Statistiques
         dist_moyenne = np.mean(distances)
         dist_ecart = np.std(distances)
-        seuil = dist_moyenne + threshold * dist_ecart
+        seuil_detection = dist_moyenne + seuil * dist_ecart
         
-        # Marquage des outliers
-        outliers_indices = indices[distances > seuil]
-        outliers_mask[outliers_indices] = True
+        for j in range(len(indices_classe)):
+            if distances[j] > seuil_detection:
+                outliers[indices_classe[j]] = True
     
-    return outliers_mask
+    return outliers
 
-# Détection des outliers
-outliers_mask = detect_outliers(X_train_scaled, y_train, threshold=2.5)
-nb_outliers = np.sum(outliers_mask)
+masque_outliers = detecter_outliers(X_train_scaled, y_train, seuil=2.5)
+
+nb_outliers = 0
+for i in range(len(masque_outliers)):
+    if masque_outliers[i]:
+        nb_outliers += 1
+
 print(f"Outliers détectés: {nb_outliers} / {len(X_train)} ({nb_outliers/len(X_train)*100:.2f}%)")
 
-# STRATÉGIE 2: Correction des outliers
-X_train_corrected = X_train_scaled.copy()
+X_train_corrige = X_train_scaled.copy()
 
 for classe in np.unique(y_train):
-    # Points normaux de cette classe
-    indices_normaux = np.where((y_train == classe) & (~outliers_mask))[0]
+    indices_normaux = []
+    for i in range(len(y_train)):
+        if y_train[i] == classe and not masque_outliers[i]:
+            indices_normaux.append(i)
+    
     if len(indices_normaux) > 0:
-        centre = np.mean(X_train_scaled[indices_normaux], axis=0)
+        points_normaux = X_train_scaled[indices_normaux]
+        centre = np.mean(points_normaux, axis=0)
         
-        # Correction des outliers
-        indices_outliers = np.where((y_train == classe) & outliers_mask)[0]
-        for idx in indices_outliers:
-            X_train_corrected[idx] = centre
+        for i in range(len(y_train)):
+            if y_train[i] == classe and masque_outliers[i]:
+                X_train_corrige[i] = centre
 
-print(f"✅ {nb_outliers} outliers corrigés (remplacés par le centre de leur classe)")
+print(f"✅ {nb_outliers} outliers corrigés")
 
-# Évaluation après correction
-print("\nÉvaluation après correction des outliers:")
-results_corrected = cross_validation(X_train_corrected, y_train, [best_k], distance_choisie, use_weighted=False)
-score_corrected = results_corrected[best_k]['mean']
-std_corrected = results_corrected[best_k]['std']
+score_corrige = validation_croisee_sequentielle(X_train_corrige, y_train, meilleur_k)
 
-print(f"Avant correction: {score_normal:.4f} ± {std_normal:.4f}")
-print(f"Après correction: {score_corrected:.4f} ± {std_corrected:.4f}")
+print(f"\nAvant correction: {meilleur_score:.4f}")
+print(f"Après correction: {score_corrige:.4f}")
 
-if score_corrected > score_normal:
-    print(f"✅ Amélioration de +{score_corrected - score_normal:.6f}")
-    # On garde les données corrigées
-    X_train_final = X_train_corrected
+if score_corrige > meilleur_score:
+    print(f"✅ Amélioration de +{score_corrige - meilleur_score:.6f}")
+    X_train_final = X_train_corrige
 else:
-    print("ℹ️ Pas d'amélioration, on garde les données originales")
+    print("ℹ️ Pas d'amélioration")
     X_train_final = X_train_scaled
 
 # =============================================
-# 10. PRÉDICTIONS FINALES
+# PRÉDICTIONS FINALES AVEC LA MEILLEURE CONFIGURATION
 # =============================================
 print("\n" + "="*60)
-print("10. PRÉDICTIONS FINALES")
+print("PRÉDICTIONS FINALES")
 print("="*60)
 
-# Choix de la fonction de prédiction
-if use_weighted and score_weighted > score_normal:
-    predict_func = predict_one_point_weighted
+k = meilleur_k
+print(f"k = {k}")
+print(f"Distance = Manhattan")
+
+if utiliser_ponderation and score_pondere > meilleur_score:
     print("Utilisation de la version pondérée")
+    predictions = []
+    for point in X_test_scaled:
+        pred = predict_one_point_weighted(point, X_train_final, y_train, k)
+        predictions.append(pred)
 else:
-    predict_func = predict_one_point
     print("Utilisation de la version simple")
-
-print(f"k = {best_k}")
-print(f"Distance = {distance_nom}")
-
-predictions = []
-for i, point in enumerate(X_test_scaled):
-    if i % 500 == 0 and i > 0:
-        print(f"  Progression: {i}/{len(X_test_scaled)}")
-    pred = predict_func(point, X_train_final, y_train, best_k, distance_choisie)
-    predictions.append(pred)
+    predictions = []
+    for point in X_test_scaled:
+        pred = predict_one_point(point, X_train_final, y_train, k)
+        predictions.append(pred)
 
 predictions = np.array(predictions)
 
-print(f"\nDistribution des prédictions:")
-for classe in range(4):
-    count = np.sum(predictions == classe)
-    print(f"  Classe {classe}: {count} ({count/len(predictions)*100:.1f}%)")
-
 # =============================================
-# 11. CRÉATION DU FICHIER DE SOUMISSION
+# CRÉATION DU FICHIER DE SOUMISSION
 # =============================================
-print("\n" + "="*60)
-print("11. CRÉATION DU FICHIER DE SOUMISSION")
-print("="*60)
-
 submission = pd.DataFrame({
     'Id': test['Id'],
     'Label': predictions
 })
 
-filename = f"knn_optimise_k{best_k}_{distance_nom.replace(' ', '_')}.csv"
-submission.to_csv(filename, index=False)
+nom_fichier = f"knn_manhattan_k{meilleur_k}.csv"
+submission.to_csv(nom_fichier, index=False)
 
-print(f"\n✅ Fichier '{filename}' créé avec succès!")
+print(f"\n✅ Fichier '{nom_fichier}' créé avec succès!")
 print(f"Nombre total de prédictions: {len(submission)}")
 print(f"Valeurs uniques: {submission['Label'].unique()}")
 print(f"Distribution: {np.bincount(predictions)}")
 
 # =============================================
-# 12. RÉSUMÉ DES OPTIMISATIONS
+# RÉSUMÉ DES RÉSULTATS
 # =============================================
 print("\n" + "="*60)
-print("12. RÉSUMÉ DES OPTIMISATIONS")
+print("RÉSUMÉ")
 print("="*60)
 print(f"""
-RÉSUMÉ:
-
-1. Distance choisie: {distance_nom} (accuracy initiale: {best_distance_score:.4f})
-
-2. Meilleur k trouvé: {best_k} (accuracy: {best_k_score:.4f})
-
-3. Pondération: {'✓ Active' if use_weighted else '✗ Inactive'} 
-   (avec: {score_weighted:.4f} / sans: {score_normal:.4f})
-
-4. Outliers: {nb_outliers} corrigés ({nb_outliers/len(X_train)*100:.2f}%)
-   (après correction: {score_corrected:.4f} / avant: {score_normal:.4f})
-
-5. Score final estimé: {score_corrected if score_corrected > score_normal else score_normal:.4f}
-
-Fichier généré: {filename}
+Distance: Manhattan
+Meilleur k trouvé: {meilleur_k} (exactitude: {meilleur_score:.4f})
+Pondération: {'Active' if utiliser_ponderation else 'Inactive'}
+Outliers corrigés: {nb_outliers} ({nb_outliers/len(X_train)*100:.2f}%)
+Score final estimé: {score_corrige if score_corrige > meilleur_score else meilleur_score:.4f}
 """)
